@@ -1,3 +1,7 @@
+---
+description: Replace byte-by-byte scanning with 256-bit Vector API SIMD combined search+compare (with safe <32B EOF & >=32B key fallbacks) or 8-byte SWAR.
+---
+
 Replace byte-by-byte scanning in the target code with bulk byte operations. Choose the best approach based on the target environment. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language.
@@ -157,19 +161,29 @@ while (offset + VECTOR_LEN <= endOffset) {
 // SWAR fallback for remaining bytes (or scalar)
 ```
 
-### Combined search + key compare (merykitty's dual-use pattern)
+### Combined search + key compare (merykitty's dual-use pattern — with safe guards)
 
-One vector load serves two purposes — find delimiter AND compare against hash table entry:
+One vector load serves two purposes — find delimiter AND compare against a flat `byte[]` hash table entry.
+**Mandatory safety rules**:
+1. Only invoke `ByteVector.fromMemorySegment` when `offset + VECTOR_LEN <= fileSize` (use a scalar tail fallback for the last `<32` bytes / tiny files like 6-byte `a;1.0\n`).
+2. When `semicolons == 0` (key length `>= VECTOR_LEN`, e.g., up to 100 bytes), fall back to a loop scan + scalar/vector key compare rather than assuming `keySize < 32`.
 
 ```java
+// Guard: caller ensures offset + Math.max(VECTOR_LEN, MAX_KEY_LEN + 1 + 8) <= fileSize
 var line = ByteVector.fromMemorySegment(SPECIES, data, offset, ByteOrder.nativeOrder());
 
 // Purpose 1: Find delimiter
 long semicolons = line.compare(VectorOperators.EQ, (byte) ';').toLong();
+if (semicolons == 0) {
+    // Key >= 32 bytes (e.g., up to 100 bytes): scalar fallback
+    int keySize = VECTOR_LEN;
+    while (data.get(ValueLayout.JAVA_BYTE, offset + keySize) != ';') keySize++;
+    return lookupAndParseScalarKey(table, data, offset, keySize);
+}
 int keySize = Long.numberOfTrailingZeros(semicolons);
 
-// Purpose 2: Compare key against hash table entry (same vector, no re-read)
-var storedKey = ByteVector.fromArray(SPECIES, hashTable.keyData, bucket * KEY_SIZE);
+// Purpose 2: Compare key against flat byte[] hash table entry (same vector, no re-read)
+var storedKey = ByteVector.fromArray(SPECIES, hashTable.keyData, bucket * KEY_STRIDE);
 long eqMask = line.compare(VectorOperators.EQ, storedKey).toLong();
 long validMask = semicolons ^ (semicolons - 1); // bits 0..keySize-1
 boolean match = (eqMask & validMask) == validMask;
@@ -183,7 +197,7 @@ long newlines = vec.compare(VectorOperators.EQ, (byte) '\n').toLong();
 long anyDelimiter = semicolons | newlines;
 ```
 
-### Build requirements
+### Build requirements (JDK 21–25)
 
 ```xml
 <compilerArgs>
@@ -193,7 +207,9 @@ long anyDelimiter = semicolons | newlines;
 ```
 
 ```bash
-java --add-modules jdk.incubator.vector -cp ... MainClass
+# JDK 22-25: do NOT pass --enable-preview (FFM is finalized; only Vector API needs --add-modules)
+javac --release 25 --add-modules jdk.incubator.vector -d out MainClass.java
+java --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED -cp out MainClass
 ```
 
 ---

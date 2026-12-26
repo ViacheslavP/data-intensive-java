@@ -1,3 +1,7 @@
+---
+description: Eliminate GC pressure and heap allocations in Java/Kotlin hot loops using off-heap Foreign Memory API or flat primitive struct-of-arrays storage.
+---
+
 Move hot-path data structures off-heap to eliminate GC pressure in the target code. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language.
@@ -68,9 +72,9 @@ try (Arena arena = Arena.ofConfined()) {
 
 | Arena type | Thread safety | Use when |
 |-----------|--------------|----------|
-| `Arena.ofConfined()` | Single thread | Per-thread processing state |
-| `Arena.ofShared()` | Thread-safe | Shared data structures, memory-mapped files |
-| `Arena.global()` | Thread-safe | Process-lifetime data (use sparingly) |
+| `Arena.global()` | Thread-safe | Process-lifetime read-only mappings (zero `ScopedMemoryAccess` overhead in C2) |
+| `Arena.ofConfined()` | Single thread | Per-thread off-heap buffers with deterministic close |
+| `Arena.ofShared()` | Thread-safe | Long-lived server mappings that must unmap deterministically |
 
 ### Zero-allocation hot loop pattern
 

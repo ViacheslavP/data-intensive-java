@@ -1,3 +1,7 @@
+---
+description: Apply thread-per-core parallel processing with exact line-boundary alignment, work-stealing, and 2-way multi-cursor ILP for Java and Kotlin.
+---
+
 Apply thread-per-core parallel processing with work-stealing to the target code. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language.
@@ -12,19 +16,20 @@ Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit c
 
 ### Pattern 1: Thread-per-core with per-thread state (standard)
 
+> **Important**: In performance-critical hot loops, replace `HashMap<String, Stats>` below with a flat primitive/off-heap table via `/custom-hashmap` and `/off-heap` to eliminate heap allocations and pointer chasing. Also skip spawning multiple threads when `fileSize < 1 MB` to avoid thread/allocation startup overhead on small inputs.
+
 ```java
-int cores = Runtime.getRuntime().availableProcessors();
+int cores = fileSize < (1L << 20) ? 1 : Runtime.getRuntime().availableProcessors();
 Thread[] threads = new Thread[cores];
-@SuppressWarnings("unchecked")
-Map<String, Stats>[] localMaps = new HashMap[cores];
+LocalTable[] localTables = new LocalTable[cores]; // or HashMap<String, Stats> for cold paths
 
 for (int t = 0; t < cores; t++) {
     final int threadIdx = t;
-    localMaps[threadIdx] = new HashMap<>();
     threads[t] = new Thread(() -> {
-        Map<String, Stats> local = localMaps[threadIdx];
-        // Process assigned chunk using local map — ZERO synchronization
-        processChunk(local, startOffset, endOffset);
+        LocalTable local = new LocalTable(); // allocate on worker thread for NUMA locality
+        localTables[threadIdx] = local;
+        // Process assigned chunk using local table — ZERO synchronization
+        processChunk(data, startOffset, endOffset, local);
     });
     threads[t].start();
 }
@@ -32,8 +37,21 @@ for (Thread t : threads) t.join();
 
 // Merge (trivial for bounded key cardinality)
 Map<String, Stats> merged = new TreeMap<>();
-for (var local : localMaps) {
-    local.forEach((k, v) -> merged.merge(k, v, Stats::combine));
+for (var local : localTables) {
+    local.mergeInto(merged);
+}
+```
+
+### Safe line-boundary alignment (prevents off-by-one skipped records)
+
+Always inspect `offset - 1` before skipping forward — if `data[offset - 1]` is already `'\n'`, then `offset` is already the start of a new line (and the previous chunk stopped right before `offset`):
+
+```java
+static long alignToLineStart(MemorySegment data, long offset, long limit) {
+    if (offset == 0) return 0;
+    long p = offset - 1;
+    while (p < limit && data.get(ValueLayout.JAVA_BYTE, p++) != '\n') {}
+    return p;
 }
 ```
 
@@ -44,36 +62,51 @@ Instead of pre-splitting data equally (which may be unbalanced):
 ```java
 AtomicLong cursor = new AtomicLong(0);
 long fileSize = data.byteSize();
-int SEGMENT_SIZE = 2 * 1024 * 1024; // 2MB segments
+long SEGMENT_SIZE = 2L * 1024 * 1024; // 2MB segments
 
-// Each thread:
+// Each thread (use /custom-hashmap LocalTable instead of HashMap<String, Stats> in hot loops):
 Runnable worker = () -> {
-    Map<String, Stats> local = new HashMap<>();
+    LocalTable local = new LocalTable();
     while (true) {
-        long start = cursor.getAndAdd(SEGMENT_SIZE);
-        if (start >= fileSize) break;
-        long end = Math.min(start + SEGMENT_SIZE, fileSize);
-        // Align to line boundary
-        if (start > 0) start = findNextNewline(data, start) + 1;
-        if (end < fileSize) end = findNextNewline(data, end) + 1;
-        processSegment(data, start, end, local);
+        long rawStart = cursor.getAndAdd(SEGMENT_SIZE);
+        if (rawStart >= fileSize) break;
+        long rawEnd = Math.min(rawStart + SEGMENT_SIZE, fileSize);
+        long start = alignToLineStart(data, rawStart, fileSize);
+        long end = (rawEnd >= fileSize) ? fileSize : alignToLineStart(data, rawEnd, fileSize);
+        if (start < end) {
+            processSegment(data, start, end, local);
+        }
     }
-    // Store local map for merge
+    // Store local table for final merge
 };
 ```
 
 Key advantage: faster threads automatically consume more segments. One atomic op per 2MB — negligible overhead.
 
-### Pattern 3: Instruction-Level Parallelism (expert)
+### Pattern 3: 2-Way Multi-Cursor Instruction-Level Parallelism (expert)
 
-Process two lines simultaneously within the same thread to hide memory latency:
+Split each worker's chunk into 2 independent sub-ranges (`offset0`, `offset1`) and interleave one record from each cursor in the same loop. This hides L1/L2 cache-miss latency on hash-table lookups and breaks loop-carried address dependencies:
 
 ```java
-long wordA = data.get(ValueLayout.JAVA_LONG_UNALIGNED, cursorA);
-long wordB = data.get(ValueLayout.JAVA_LONG_UNALIGNED, cursorB);
-long maskA = findDelimiter(wordA);
-long maskB = findDelimiter(wordB);
-// Independent operations keep the CPU pipeline full
+long mid = offset + ((limit - offset) >>> 1);
+long pos0 = alignToLineStart(data, offset, mid);
+long lim0 = Math.min(mid, limit);
+long pos1 = alignToLineStart(data, mid, limit);
+long safeLimit1 = limit - MAIN_LOOP_MIN_WIDTH; // guard multi-byte/SIMD reads near EOF
+
+while (true) {
+    boolean done0 = (pos0 >= lim0);
+    if (!done0) pos0 = processOneRecordFast(local, data, pos0);
+    if (pos1 < safeLimit1) {
+        pos1 = processOneRecordFast(local, data, pos1);
+    } else if (done0) {
+        break;
+    }
+}
+// Scalar EOF tail loop for remaining bytes in [pos1, limit)
+while (pos1 < limit) {
+    pos1 = processOneRecordScalar(local, data, pos1, limit);
+}
 ```
 
 ### Kotlin: thread-per-core with per-thread state

@@ -1,3 +1,7 @@
+---
+description: Replace BufferedReader/Files.lines/useLines file I/O with zero-copy Foreign Memory API FileChannel.map (Arena.global or Arena.ofShared, supporting >2 GB directly).
+---
+
 Transform file I/O in the target code to use memory-mapped I/O for maximum throughput. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language.
@@ -14,12 +18,13 @@ Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit c
 
 Memory-mapped files map a file directly into virtual address space. Zero copies, zero String allocations, zero GC pressure.
 
-### Core pattern
+### Core pattern (FFM — finalized in JDK 22+, preview in JDK 21)
 
 ```java
-try (FileChannel fc = FileChannel.open(path, StandardOpenOption.READ);
-     Arena arena = Arena.ofShared()) {
-    MemorySegment data = fc.map(FileChannel.MapMode.READ_ONLY, 0, fc.size(), arena);
+// For batch / CLI process-lifetime read-only files: Arena.global() eliminates
+// ScopedMemoryAccess liveness checks in the hot loop (fastest C2 codegen).
+try (FileChannel fc = FileChannel.open(path, StandardOpenOption.READ)) {
+    MemorySegment data = fc.map(FileChannel.MapMode.READ_ONLY, 0, fc.size(), Arena.global());
     // Access raw bytes: data.get(ValueLayout.JAVA_BYTE, offset)
     // Access 8 bytes at once: data.get(ValueLayout.JAVA_LONG_UNALIGNED, offset)
 }
@@ -27,9 +32,9 @@ try (FileChannel fc = FileChannel.open(path, StandardOpenOption.READ);
 
 ### Arena selection
 
-- `Arena.ofConfined()` — single-thread processing, try-with-resources
-- `Arena.ofShared()` — multi-thread access to same mapping
-- `Arena.global()` — process-lifetime mapping (use sparingly)
+- `Arena.global()` — **fastest for batch / CLI read-only mappings**: uses `GlobalSession` with **zero `ScopedMemoryAccess` liveness checks** in hot loops (C2 emits bare `mov` loads).
+- `Arena.ofShared()` — multi-thread access in long-running services where deterministic unmapping on `close()` is required (note: adds `ScopedMemoryAccess` checks visible in JFR).
+- `Arena.ofConfined()` — single-thread deterministic lifecycle with try-with-resources.
 
 ### Key transformations
 
@@ -83,15 +88,11 @@ FileChannel.open(path, StandardOpenOption.READ).use { fc ->
 
 **Kotlin note**: `.use {}` replaces try-with-resources. `Arena` and `MemorySegment` work identically — they're JDK APIs.
 
-**For large files (>2GB), split into multiple mappings** since `FileChannel.map()` takes an int size:
+**Large files (>2 GB) work directly in a single mapping**: Unlike legacy `ByteBuffer` `FileChannel.map(MapMode, long, long)` (limited to `Integer.MAX_VALUE`), FFM `FileChannel.map(MapMode, long, long, Arena)` accepts a **`long` size** and maps files >2 GB (e.g., 13 GB+) into a single contiguous `MemorySegment` — do **not** split into 2 GB chunks!
 ```java
-long fileSize = fc.size();
-long chunkSize = Integer.MAX_VALUE; // ~2GB
-for (long pos = 0; pos < fileSize; pos += chunkSize) {
-    long mapSize = Math.min(chunkSize, fileSize - pos);
-    MemorySegment chunk = fc.map(FileChannel.MapMode.READ_ONLY, pos, mapSize, arena);
-}
+MemorySegment data = fc.map(FileChannel.MapMode.READ_ONLY, 0L, fc.size(), Arena.global());
 ```
+Note: Always guard multi-byte (`JAVA_LONG_UNALIGNED` / `ByteVector`) reads near `data.byteSize()` with a scalar tail loop so tiny files or the final bytes never trigger `IndexOutOfBoundsException`.
 
 ## When NOT to apply
 

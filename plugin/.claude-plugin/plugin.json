@@ -1,7 +1,7 @@
 {
   "name": "java-perf",
-  "description": "Low-level performance optimization skills for data-intensive Java and Kotlin — memory-mapped I/O, SWAR, SIMD, branchless parsing, custom hashmaps, off-heap memory, parallel processing, and benchmarking.",
-  "version": "1.0.0",
+  "description": "Low-level performance optimization skills for data-intensive Java and Kotlin — memory-mapped I/O, SWAR, SIMD Vector API, branchless parsing, L2-resident dense open-addressing hashmaps, multi-cursor ILP, off-heap memory, and JFR/JMH benchmarking.",
+  "version": "1.2.1",
   "author": {
     "name": "Viacheslav"
   }

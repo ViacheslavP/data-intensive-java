@@ -1,3 +1,7 @@
+---
+description: Set up statistically sound JMH, kotlinx-benchmark, hyperfine, perf stat, and JDK Flight Recorder (JFR) benchmarking for Java and Kotlin.
+---
+
 Set up proper benchmarking for the target Java or Kotlin code, avoiding common pitfalls. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language. For Kotlin, also consider kotlinx-benchmark as an alternative to JMH.
@@ -195,10 +199,10 @@ hyperfine --export-json results.json --export-markdown results.md \
 
 ### 1BRC statistical methodology
 
-1. Run 5 times
-2. Discard fastest (may have benefited from warm caches)
-3. Discard slowest (may have hit GC or OS interference)
-4. Report **trimmed mean** of remaining 3
+1. Run 10 times (`evaluate.sh` standard 1B) or 5 times (`evaluate_10K.sh` 10K-key / fast tiers)
+2. Discard single fastest (may have benefited from warm caches)
+3. Discard single slowest (may have hit GC or OS interference)
+4. Report **trimmed mean** of the remaining runs (mean of 8 for 10 runs; mean of 3 for 5 runs)
 
 ## Profiling tools
 
@@ -212,19 +216,26 @@ hyperfine --export-json results.json --export-markdown results.md \
 java -agentpath:libasyncProfiler.so=start,event=cpu,file=profile.jfr -cp ... Main
 ```
 
-### JFR (JVM Flight Recorder)
+### JFR (JDK Flight Recorder — separate diagnostic run)
 
 ```bash
 java -XX:+FlightRecorder \
-     -XX:StartFlightRecording=duration=60s,filename=recording.jfr \
+     -XX:StartFlightRecording=filename=recording.jfr,settings=profile,dumponexit=true \
      -cp ... MainClass
+
+# Inspect structured JSON events via built-in `jfr` CLI
+jfr print --json \
+    --events jdk.GCPhasePause,jdk.GCHeapSummary,jdk.ObjectAllocationSample,jdk.CPULoad,jdk.ExecutionSample,jdk.JavaMonitorEnter \
+    recording.jfr
 ```
 
 Key events to monitor:
+- `jdk.GCPhasePause` — total/max GC pause duration
 - `jdk.GCHeapSummary` — heap usage before/after GC
-- `jdk.ObjectAllocationSample` — where allocations happen
-- `jdk.CPULoad` — CPU utilization
-- `jdk.ExecutionSample` — CPU profiling samples
+- `jdk.ObjectAllocationSample` — weighted allocation bytes & top allocating classes
+- `jdk.CPULoad` — JVM user/system CPU utilization
+- `jdk.ExecutionSample` — CPU hotspot methods (watch for `ScopedMemoryAccess` or `HashMap` frames)
+- `jdk.JavaMonitorEnter` — thread lock contention
 
 ### perf stat (hardware counters)
 

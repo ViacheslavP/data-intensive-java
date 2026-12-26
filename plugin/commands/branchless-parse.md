@@ -1,3 +1,7 @@
+---
+description: Replace branchy number parsing with branchless fixed-point bit manipulation, safe EOF tail guards, and exact rounding for Java and Kotlin.
+---
+
 Replace number parsing in the target code with branchless bit-manipulation techniques. Target: $ARGUMENTS
 
 Detect the language from the file extension (`.java` or `.kt`/`.kts`) and emit code in the same language.
@@ -43,16 +47,48 @@ long absValue = ((digits * 0x640a0001) >>> 32) & 0x3FF;
 // positive: (v ^ 0) - 0 = v
 // negative: (v ^ -1) - (-1) = ~v + 1 = -v
 int result = (int) ((absValue ^ signed) - signed);
+
+// Step 7: Advance directly to the start of the next line (skip '.', 1 fractional digit, and '\n')
+long nextLineOffset = offset + (decimalSepPos >>> 3) + 3;
 ```
 
-### Store as int, not double
+### Mandatory EOF tail safety (< 8 bytes remaining)
 
-All 1BRC winners store temperatures as `int` in tenths of a degree: `12.3°C` → `123`.
+`data.get(ValueLayout.JAVA_LONG_UNALIGNED, offset)` reads **8 bytes** unconditionally and throws `IndexOutOfBoundsException` near EOF or on short files (e.g., a 6-byte file `a;1.0\n`). Always guard the branchless fast path with `offset + 8 <= fileSize` and process the final tail bytes with a simple scalar loop:
+
+```java
+// Scalar tail fallback (safe up to exact EOF, even without trailing '\n')
+int val = 0;
+boolean neg = false;
+if (offset < limit && data.get(ValueLayout.JAVA_BYTE, offset) == '-') {
+    neg = true;
+    offset++;
+}
+while (offset < limit) {
+    byte b = data.get(ValueLayout.JAVA_BYTE, offset++);
+    if (b == '\n' || b == '\r') break;
+    if (b != '.') val = val * 10 + (b - '0');
+}
+int temp = neg ? -val : val;
+```
+
+### Store as int, not double — and format/round accurately
+
+All 1BRC-style fixed-point pipelines store values as `int` scaled units (e.g., tenths: `12.3` → `123`).
 
 Benefits:
 - 4 bytes instead of 8
-- Exact arithmetic (no floating-point rounding)
+- Exact integer accumulation (no floating-point sum drift)
 - Integer operations are faster than FP
+
+**Formatting & rounding contract**: When converting scaled integer sums back to decimal output (e.g., 1 decimal place with IEEE 754 `roundTowardPositive` semantics):
+```java
+static double roundTowardPositive(double value) {
+    double r = Math.round(value * 10.0) / 10.0;
+    return r == 0.0 ? 0.0 : r; // avoid formatting "-0.0"
+}
+// mean = roundTowardPositive(sumTenths / (10.0 * count));
+```
 
 ### Kotlin version of the branchless parser
 
