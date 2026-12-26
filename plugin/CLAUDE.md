@@ -1,4 +1,4 @@
-# Data-Intensive Java — Performance Plugin (`java-perf@1.2.1`)
+# Data-Intensive Java — Performance Plugin (`java-perf@1.4.1`)
 
 Low-level performance optimization skills for data-intensive Java and Kotlin applications, extracted from the [One Billion Row Challenge](https://github.com/gunnarmorling/1brc) and generalized for CSV, log, binary-protocol, and streaming aggregation pipelines.
 

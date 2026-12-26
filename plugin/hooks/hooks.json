@@ -1,0 +1,15 @@
+{
+  "description": "Detects data-intensive Java/Kotlin performance prompts and directs Claude to invoke the java-perf skill.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/check_java_perf.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

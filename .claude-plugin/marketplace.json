@@ -1,13 +1,14 @@
 {
   "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
   "name": "data-intensive-java",
+  "description": "High-performance Java and Kotlin optimization skills for data-intensive workloads (file parsing, JDBC bulk read/write, ETL, and 1BRC-class pipelines).",
   "owner": {
     "name": "ViacheslavP"
   },
   "plugins": [
     {
       "name": "java-perf",
-      "description": "Low-level performance optimization skills for data-intensive Java and Kotlin",
+      "description": "Low-level performance optimization skills for data-intensive Java and Kotlin — streaming/batching, disjoint-range parallel partitioning, monomorphic FFM mmap, 3-way ILP, cache-line packed maps, SWAR/SIMD, branchless parsing, and JFR/JMH benchmarking.",
       "source": "./plugin",
       "homepage": "https://github.com/ViacheslavP/data-intensive-java"
     }

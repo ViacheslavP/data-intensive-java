@@ -1,0 +1,9 @@
+{
+  "name": "java-perf",
+  "version": "1.4.1",
+  "description": "Low-level performance optimization skills for data-intensive Java and Kotlin — streaming/batching, disjoint-range parallel partitioning, monomorphic Arena.global FFM mmap, 3-way multi-cursor ILP, cache-line packed L2-resident maps, unrolled SWAR/SIMD, branchless parsing, and JFR/JMH benchmarking.",
+  "author": {
+    "name": "Viacheslav"
+  },
+  "repository": "https://github.com/ViacheslavP/data-intensive-java"
+}

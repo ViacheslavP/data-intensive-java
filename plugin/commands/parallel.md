@@ -83,30 +83,29 @@ Runnable worker = () -> {
 
 Key advantage: faster threads automatically consume more segments. One atomic op per 2MB — negligible overhead.
 
-### Pattern 3: 2-Way Multi-Cursor Instruction-Level Parallelism (expert)
+### Pattern 3: 3-Way Multi-Cursor Instruction-Level Parallelism (expert)
 
-Split each worker's chunk into 2 independent sub-ranges (`offset0`, `offset1`) and interleave one record from each cursor in the same loop. This hides L1/L2 cache-miss latency on hash-table lookups and breaks loop-carried address dependencies:
+Split each worker's chunk into 3 independent sub-ranges (`p0`, `p1`, `p2`) and advance all three per loop iteration with zero extra branches inside the hot loop. This saturates out-of-order load/AGU ports and hides L1/L2 cache-miss latency on hash-table lookups:
 
 ```java
-long mid = offset + ((limit - offset) >>> 1);
-long pos0 = alignToLineStart(data, offset, mid);
-long lim0 = Math.min(mid, limit);
-long pos1 = alignToLineStart(data, mid, limit);
-long safeLimit1 = limit - MAIN_LOOP_MIN_WIDTH; // guard multi-byte/SIMD reads near EOF
-
-while (true) {
-    boolean done0 = (pos0 >= lim0);
-    if (!done0) pos0 = processOneRecordFast(local, data, pos0);
-    if (pos1 < safeLimit1) {
-        pos1 = processOneRecordFast(local, data, pos1);
-    } else if (done0) {
-        break;
+long fastLimit = Math.min(end, size - MAIN_LOOP_MIN_WIDTH);
+long pos = start;
+long span = fastLimit - start;
+if (span >= 4096) {
+    long t1 = alignToLineStart(data, start + span / 3, size);
+    long t2 = alignToLineStart(data, start + (span * 2) / 3, size);
+    long p0 = start, p1 = t1, p2 = t2;
+    while (p0 < t1 && p1 < t2 && p2 < fastLimit) {
+        p0 = processOneRecordFast(local, data, p0);
+        p1 = processOneRecordFast(local, data, p1);
+        p2 = processOneRecordFast(local, data, p2);
     }
+    while (p0 < t1) p0 = processOneRecordFast(local, data, p0);
+    while (p1 < t2) p1 = processOneRecordFast(local, data, p1);
+    pos = p2;
 }
-// Scalar EOF tail loop for remaining bytes in [pos1, limit)
-while (pos1 < limit) {
-    pos1 = processOneRecordScalar(local, data, pos1, limit);
-}
+while (pos < fastLimit) pos = processOneRecordFast(local, data, pos);
+if (pos < end) processTailScalar(local, data, pos, end); // separate method keeps hot path monomorphic
 ```
 
 ### Kotlin: thread-per-core with per-thread state

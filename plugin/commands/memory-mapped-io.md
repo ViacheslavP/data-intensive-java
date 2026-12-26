@@ -92,7 +92,7 @@ FileChannel.open(path, StandardOpenOption.READ).use { fc ->
 ```java
 MemorySegment data = fc.map(FileChannel.MapMode.READ_ONLY, 0L, fc.size(), Arena.global());
 ```
-Note: Always guard multi-byte (`JAVA_LONG_UNALIGNED` / `ByteVector`) reads near `data.byteSize()` with a scalar tail loop so tiny files or the final bytes never trigger `IndexOutOfBoundsException`.
+Note: Always guard multi-byte (`JAVA_LONG_UNALIGNED` / `ByteVector`) reads near `data.byteSize()` using a **separate scalar tail method** — **never** pass `MemorySegment.ofArray(...)` (`HeapMemorySegmentImpl`) into the same hot `processLine(..., MemorySegment)` method that processes `FileChannel.map` (`MappedMemorySegmentImpl`), as doing so turns `MemorySegment` bimorphic in C2 and triggers `checkBounds` / `ScopedMemoryAccess` overhead on every load.
 
 ## When NOT to apply
 
